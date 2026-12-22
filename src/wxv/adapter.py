@@ -77,9 +77,20 @@ class WxCli:
             args += ["--since", since]
         return self.json(args)
 
-    def timeline(self, *, since: str = "24h", limit: int = 50) -> Any:
+    def timeline(self, *, since: str = "24h", limit: int = 50, offset: int = 0) -> Any:
         return self.json(
-            ["timeline", "--since", since, "--limit", str(limit), "--format", "json", "--no-server"]
+            [
+                "timeline",
+                "--since",
+                since,
+                "--limit",
+                str(limit),
+                "--offset",
+                str(offset),
+                "--format",
+                "json",
+                "--no-server",
+            ]
         )
 
     def sessions(self, limit: int = 20, all_sessions: bool = False) -> Any:

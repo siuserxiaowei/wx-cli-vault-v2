@@ -9,7 +9,6 @@ from .messages import body, display_sender, rows
 
 URGENT = ("截止", "今天", "现在", "马上", "尽快", "明天", "本周", "下周")
 ACTION = (
-    "请",
     "麻烦",
     "记得",
     "跟进",
@@ -22,8 +21,6 @@ ACTION = (
     "对接",
     "提交",
     "报名",
-    "参加",
-    "回复",
     "需要你",
     "能否",
     "可以吗",
@@ -75,12 +72,31 @@ def _candidate(message: dict[str, Any], *, chat: dict[str, Any], source: str, ba
     }
 
 
-def scan_sessions(wx: Any, *, since: str = "30d", max_sessions: int = 500, per_chat: int = 120) -> dict[str, Any]:
+def scan_sessions(
+    wx: Any,
+    *,
+    since: str = "30d",
+    max_sessions: int = 20_000,
+    per_chat: int = 120,
+    max_messages: int = 100_000,
+) -> dict[str, Any]:
     session_payload = wx.sessions(limit=max_sessions, all_sessions=True)
     sessions = rows(session_payload)[:max_sessions]
     session_by_id = {str(item.get("username")): item for item in sessions if item.get("username")}
-    timeline_payload = wx.timeline(since=since, limit=20_000)
-    timeline = rows(timeline_payload)
+    timeline: list[dict[str, Any]] = []
+    offset = 0
+    page_size = 20_000
+    truncated = False
+    while len(timeline) < max_messages:
+        requested = min(page_size, max_messages - len(timeline))
+        page = rows(wx.timeline(since=since, limit=requested, offset=offset))
+        timeline.extend(page)
+        if len(page) < requested:
+            break
+        offset += len(page)
+        if len(timeline) >= max_messages:
+            truncated = True
+            break
     by_chat: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for message in timeline:
         chat_id = str(message.get("talker") or message.get("chat") or "")
@@ -112,6 +128,6 @@ def scan_sessions(wx: Any, *, since: str = "30d", max_sessions: int = 500, per_c
         "scanned_messages": len(timeline),
         "todo_count": len(todos),
         "todos": todos,
-        "truncated": len(timeline) >= 20_000,
+        "truncated": truncated,
         "errors": [],
     }
