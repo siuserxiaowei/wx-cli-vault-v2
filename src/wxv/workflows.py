@@ -81,6 +81,10 @@ def save_digest(settings: Settings, chat: str, result: dict[str, Any], *, identi
     return _write_private(settings.output_dir / f"{safe_name}.json", result)
 
 
+def save_todos(settings: Settings, result: dict[str, Any]) -> pathlib.Path:
+    return _write_private(settings.output_dir / "todo-latest.json", result)
+
+
 def group_members(wx: WxCli, settings: Settings, group: str, *, identifiers: bool, refresh: bool = True) -> dict[str, Any]:
     if refresh:
         wx.refresh()

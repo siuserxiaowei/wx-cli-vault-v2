@@ -10,7 +10,7 @@ from .config import Settings
 from .errors import WxvError
 from .redact import clean
 from .todos import scan_sessions
-from .workflows import digest, group_members, save_digest, stats
+from .workflows import digest, group_members, save_digest, save_todos, stats
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -69,6 +69,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--max-sessions", type=int, default=20_000)
     p.add_argument("--per-chat", type=int, default=120)
     p.add_argument("--max-messages", type=int, default=100_000)
+    p.add_argument("--save", action="store_true", help="save the full result locally and print only a summary")
     p.add_argument("--json", action="store_true")
     return parser
 
@@ -122,6 +123,17 @@ def main(argv: list[str] | None = None) -> int:
                 per_chat=args.per_chat,
                 max_messages=args.max_messages,
             )
+            if args.save:
+                saved = save_todos(settings, clean(value, identifiers=args.redact_identifiers))
+                value = {
+                    "since": value.get("since"),
+                    "scanned_sessions": value.get("scanned_sessions"),
+                    "scanned_messages": value.get("scanned_messages"),
+                    "todo_count": value.get("todo_count"),
+                    "truncated": value.get("truncated"),
+                    "errors": len(value.get("errors", [])),
+                    "saved_to": str(saved),
+                }
         else:
             raise WxvError(f"未知命令：{args.command}")
         _emit(clean(value, identifiers=args.redact_identifiers), as_json=getattr(args, "json", False))
