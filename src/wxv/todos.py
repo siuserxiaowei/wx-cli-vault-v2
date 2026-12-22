@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from typing import Any
 
 from .messages import body, display_sender, rows
@@ -77,19 +78,20 @@ def _candidate(message: dict[str, Any], *, chat: dict[str, Any], source: str, ba
 def scan_sessions(wx: Any, *, since: str = "30d", max_sessions: int = 500, per_chat: int = 120) -> dict[str, Any]:
     session_payload = wx.sessions(limit=max_sessions, all_sessions=True)
     sessions = rows(session_payload)[:max_sessions]
+    session_by_id = {str(item.get("username")): item for item in sessions if item.get("username")}
+    timeline_payload = wx.timeline(since=since, limit=20_000)
+    timeline = rows(timeline_payload)
+    by_chat: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for message in timeline:
+        chat_id = str(message.get("talker") or message.get("chat") or "")
+        if chat_id:
+            by_chat[chat_id].append(message)
     todos: list[dict[str, Any]] = []
-    scanned_messages = 0
-    errors: list[dict[str, str]] = []
-    for chat in sessions:
-        username = str(chat.get("username") or "")
-        if not username:
-            continue
-        try:
-            messages = rows(wx.query(username, since=since, limit=per_chat, all_messages=False))
-        except Exception as exc:  # keep one inaccessible chat from stopping the scan
-            errors.append({"chat": str(chat.get("display_name") or username), "error": str(exc)[:240]})
-            continue
-        scanned_messages += len(messages)
+    for username, messages in by_chat.items():
+        chat = session_by_id.get(
+            username,
+            {"username": username, "display_name": messages[0].get("talker_display_name")},
+        )
         messages.sort(key=_sequence)
         if "@chatroom" not in username:
             incoming = [message for message in messages if _incoming(message)]
@@ -107,8 +109,9 @@ def scan_sessions(wx: Any, *, since: str = "30d", max_sessions: int = 500, per_c
     return {
         "since": since,
         "scanned_sessions": len(sessions),
-        "scanned_messages": scanned_messages,
+        "scanned_messages": len(timeline),
         "todo_count": len(todos),
         "todos": todos,
-        "errors": errors,
+        "truncated": len(timeline) >= 20_000,
+        "errors": [],
     }

@@ -11,12 +11,12 @@ class FakeWx:
         ]}
 
     def query(self, username, **kwargs):
-        if username == "alice":
-            return {"items": [
-                {"direction": "incoming", "sender_display_name": "Alice", "content": "请明天回复我", "sort_seq": 2, "msg_type": 1},
-            ]}
+        raise AssertionError("todo scan should use one global timeline query")
+
+    def timeline(self, **kwargs):
         return {"items": [
-            {"direction": "incoming", "sender_display_name": "Bob", "content": "请确认报名截止时间", "sort_seq": 3, "msg_type": 1},
+            {"talker": "alice", "talker_display_name": "Alice", "direction": "incoming", "sender_display_name": "Alice", "content": "请明天回复我", "sort_seq": 2, "msg_type": 1},
+            {"talker": "room@chatroom", "talker_display_name": "演示群", "direction": "incoming", "sender_display_name": "Bob", "content": "请确认报名截止时间", "sort_seq": 3, "msg_type": 1},
         ]}
 
 
