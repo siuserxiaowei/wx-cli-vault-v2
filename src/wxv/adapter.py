@@ -82,8 +82,13 @@ class WxCli:
             ["timeline", "--since", since, "--limit", str(limit), "--format", "json", "--no-server"]
         )
 
-    def sessions(self, limit: int = 20) -> Any:
-        return self.json(["sessions", "--limit", str(limit), "--format", "json", "--no-server"])
+    def sessions(self, limit: int = 20, all_sessions: bool = False) -> Any:
+        args = ["sessions", "--format", "json", "--no-server"]
+        if all_sessions:
+            args.append("--all")
+        else:
+            args += ["--limit", str(limit)]
+        return self.json(args)
 
     def paths(self) -> dict[str, Any]:
         return self.json(["paths", "--json"])

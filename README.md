@@ -41,6 +41,9 @@ wxv --redact-identifiers digest "群名" --since 30d --save --json
 
 # 先刷新外部 CLI 的本地缓存
 wxv refresh
+
+# 扫描所有会话，找出可能未完成的回复、跟进和截止事项
+wxv --redact-identifiers todo --since 30d --json
 ```
 
 `members` 默认先请求 `wx-cli decrypt --incremental` 更新解密缓存，使用 `--no-refresh` 可以跳过。`--redact-identifiers` 会隐藏 `wxid` 和群 ID。涉及私聊时，优先使用脱敏输出，保存的文件默认写入用户缓存目录并设置为仅当前用户可读写。
@@ -48,6 +51,8 @@ wxv refresh
 ## 联系人标签建议
 
 `digest` 会基于消息中的公开讨论内容生成候选标签，例如 `AI工具`、`硬件与穿戴`、`出海与GEO` 和 `To B项目`。输出包含 `evidence`、`confidence` 和 `needs_review` 字段。规则是透明的，标签不能替代人工判断，也不会自动写回微信。
+
+`todo` 会读取会话列表，再逐个读取指定时间范围内的最近消息。私聊重点识别“对方最后发言后尚未看到你的回复”，群聊重点识别带有请求、跟进、确认、截止时间或问题句式的消息。它是候选筛选器，输出必须人工复核，不会声称已经完成真正的任务判断。
 
 ## 开发与测试
 

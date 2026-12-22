@@ -9,6 +9,7 @@ from .adapter import WxCli
 from .config import Settings
 from .errors import WxvError
 from .redact import clean
+from .todos import scan_sessions
 from .workflows import digest, group_members, save_digest, stats
 
 
@@ -63,6 +64,11 @@ def _parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("refresh", help="ask wx-cli to incrementally refresh its cache")
     p = sub.add_parser("doctor", help="show external wx-cli status")
+    p = sub.add_parser("todo", help="scan conversations for likely unfinished actions")
+    p.add_argument("--since", default="30d")
+    p.add_argument("--max-sessions", type=int, default=500)
+    p.add_argument("--per-chat", type=int, default=120)
+    p.add_argument("--json", action="store_true")
     return parser
 
 
@@ -107,6 +113,8 @@ def main(argv: list[str] | None = None) -> int:
             value = wx.refresh()
         elif args.command == "doctor":
             value = wx.status()
+        elif args.command == "todo":
+            value = scan_sessions(wx, since=args.since, max_sessions=args.max_sessions, per_chat=args.per_chat)
         else:
             raise WxvError(f"未知命令：{args.command}")
         _emit(clean(value, identifiers=args.redact_identifiers), as_json=getattr(args, "json", False))
