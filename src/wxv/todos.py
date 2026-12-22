@@ -27,6 +27,22 @@ ACTION = (
     "什么时候",
 )
 TEXT_TYPES = {"1", "49", "10000", "0"}
+DIRECT_REQUESTS = ("麻烦", "记得", "跟进", "发我", "看一下", "处理", "安排", "对接", "提交", "能否", "可以吗", "什么时候")
+EXPLICIT_REQUESTS = (
+    "请确认",
+    "请回复",
+    "请发",
+    "请提交",
+    "请报名",
+    "请看",
+    "请安排",
+    "请跟进",
+    "请处理",
+    "确认一下",
+    "帮忙确认",
+    "需要确认",
+    "报名截止",
+)
 
 
 def _sequence(message: dict[str, Any]) -> int:
@@ -70,6 +86,17 @@ def _candidate(message: dict[str, Any], *, chat: dict[str, Any], source: str, ba
         "sort_seq": message.get("sort_seq"),
         "evidence": _snippet(message),
     }
+
+
+def _is_group_request(content: str) -> bool:
+    if any(phrase in content for phrase in EXPLICIT_REQUESTS):
+        return True
+    question = "？" in content or "?" in content
+    urgent = any(word in content for word in URGENT)
+    direct = any(phrase in content for phrase in DIRECT_REQUESTS)
+    if direct and (question or urgent or "请" in content):
+        return True
+    return "给我" in content and (question or "请" in content)
 
 
 def scan_sessions(
@@ -118,6 +145,8 @@ def scan_sessions(
                     todos.append(item)
         else:
             for message in messages:
+                if not _is_group_request(body(message)):
+                    continue
                 item = _candidate(message, chat=chat, source="group_request")
                 if item:
                     todos.append(item)

@@ -17,6 +17,7 @@ class FakeWx:
         return {"items": [
             {"talker": "alice", "talker_display_name": "Alice", "direction": "incoming", "sender_display_name": "Alice", "content": "请明天回复我", "sort_seq": 2, "msg_type": 1},
             {"talker": "room@chatroom", "talker_display_name": "演示群", "direction": "incoming", "sender_display_name": "Bob", "content": "请确认报名截止时间", "sort_seq": 3, "msg_type": 1},
+            {"talker": "room@chatroom", "talker_display_name": "演示群", "direction": "incoming", "sender_display_name": "Bob", "content": "上面的第一段是什么？", "sort_seq": 4, "msg_type": 1},
         ]}
 
 
