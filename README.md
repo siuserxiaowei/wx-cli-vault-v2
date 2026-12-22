@@ -42,13 +42,12 @@ wxv --redact-identifiers digest "群名" --since 30d --save --json
 # 先刷新外部 CLI 的本地缓存
 wxv refresh
 
-# 扫描所有会话，找出可能未完成的回复、跟进和截止事项
-wxv --redact-identifiers todo --since 30d --json
-# 完整结果保存到本机，终端只显示统计
-wxv --redact-identifiers todo --since 30d --max-messages 500000 --save --json
+# 扫描所有会话，并直接写入飞书文档
+wxv --redact-identifiers todo --since 30d --max-messages 500000 \
+  --feishu --title "微信待办扫描｜30天" --json
 ```
 
-`members` 默认先请求 `wx-cli decrypt --incremental` 更新解密缓存，使用 `--no-refresh` 可以跳过。`--redact-identifiers` 会隐藏 `wxid` 和群 ID。涉及私聊时，优先使用脱敏输出，保存的文件默认写入用户缓存目录并设置为仅当前用户可读写。
+`members` 默认先请求 `wx-cli decrypt --incremental` 更新解密缓存，使用 `--no-refresh` 可以跳过。`--redact-identifiers` 会隐藏 `wxid` 和群 ID。`todo --feishu` 直接把结果写入飞书文档，不在本机保存扫描结果。
 
 ## 联系人标签建议
 

@@ -9,8 +9,9 @@ from .adapter import WxCli
 from .config import Settings
 from .errors import WxvError
 from .redact import clean
+from .report import create_feishu_doc, todo_markdown
 from .todos import scan_sessions
-from .workflows import digest, group_members, save_digest, save_todos, stats
+from .workflows import digest, group_members, save_digest, stats
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -69,7 +70,8 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--max-sessions", type=int, default=20_000)
     p.add_argument("--per-chat", type=int, default=120)
     p.add_argument("--max-messages", type=int, default=100_000)
-    p.add_argument("--save", action="store_true", help="save the full result locally and print only a summary")
+    p.add_argument("--feishu", action="store_true", help="write the result directly to a new Feishu document")
+    p.add_argument("--title", default="微信待办扫描", help="Feishu document title")
     p.add_argument("--json", action="store_true")
     return parser
 
@@ -123,16 +125,17 @@ def main(argv: list[str] | None = None) -> int:
                 per_chat=args.per_chat,
                 max_messages=args.max_messages,
             )
-            if args.save:
-                saved = save_todos(settings, clean(value, identifiers=args.redact_identifiers))
+            if args.feishu:
+                clean_value = clean(value, identifiers=args.redact_identifiers)
+                response = create_feishu_doc(todo_markdown(clean_value, title=args.title), title=args.title)
+                document = response.get("data", {}).get("document", {})
                 value = {
                     "since": value.get("since"),
                     "scanned_sessions": value.get("scanned_sessions"),
                     "scanned_messages": value.get("scanned_messages"),
                     "todo_count": value.get("todo_count"),
                     "truncated": value.get("truncated"),
-                    "errors": len(value.get("errors", [])),
-                    "saved_to": str(saved),
+                    "feishu_url": document.get("url"),
                 }
         else:
             raise WxvError(f"未知命令：{args.command}")
