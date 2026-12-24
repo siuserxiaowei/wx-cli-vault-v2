@@ -2,14 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import pathlib
 import re
-import stat
 import time
 from typing import Any
 
 from .cache import VaultStore, is_group_chat, is_openim, is_private_chat, is_system_account
+from .report import write_private_file
 from .timeparse import format_ts
 from .transfers import scan_transfers
 from .xmlsafe import QUOTE_SUBTYPE, RED_PACKET_SUBTYPE, extract_quote_info
@@ -43,20 +42,8 @@ def load_pending_state(path: pathlib.Path) -> dict[str, Any] | None:
 
 
 def save_pending_state(path: pathlib.Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    data = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-    except Exception:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        raise
-    os.replace(tmp, path)
+    text = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    write_private_file(path, text)
 
 
 def scan_pending(

@@ -43,6 +43,7 @@ SYSTEM_ACCOUNTS = {
     "officialaccounts",
     "service_officialaccounts",
     "@placeholder_foldgroup",
+    "@opencustomerservicemsg",
     "chatroom_session_box",
     "holder_weixin",
 }
@@ -53,7 +54,7 @@ def message_table_name(username: str) -> str:
 
 
 def base_wxid(account_dir_name: str) -> str:
-    """Extract base wxid (e.g. `wxid_xxx`) from `wxid_xxx_20a2`."""
+    """Extract base wxid (e.g. `wxid_demo`) from `wxid_demo_0001`."""
     parts = account_dir_name.split("_")
     if len(parts) >= 3 and parts[0] == "wxid":
         return "_".join(parts[:-1])
@@ -63,17 +64,22 @@ def base_wxid(account_dir_name: str) -> str:
 def is_system_account(username: str) -> bool:
     if not username:
         return True
-    if username in SYSTEM_ACCOUNTS or username.startswith("gh_"):
+    if (
+        username in SYSTEM_ACCOUNTS
+        or username.startswith("gh_")
+        or username.endswith("@app")
+        or username.endswith("@opencustomerservicemsg")
+    ):
         return True
     return False
 
 
 def is_group_chat(username: str) -> bool:
-    return "@chatroom" in username
+    return username.endswith("@chatroom") or username.endswith("@im.chatroom")
 
 
 def is_openim(username: str) -> bool:
-    return "@openim" in username
+    return username.endswith("@openim") or username.endswith("@kefu.openim")
 
 
 def is_private_chat(username: str) -> bool:
@@ -430,6 +436,8 @@ class VaultStore:
         until_ts: int | None = None,
         limit: int | None = None,
     ) -> list[dict[str, Any]]:
+        if limit is not None and limit <= 0:
+            return []
         self._ensure_msg_index()
         tname = message_table_name(username)
         hits = self._table_index.get(tname, [])
@@ -572,6 +580,8 @@ class VaultStore:
         limit: int = 50,
     ) -> tuple[str, list[dict[str, Any]]]:
         """Read parsed Moments posts from `sns/sns.db`. Returns `(status, posts)`."""
+        if limit <= 0:
+            return "empty", []
         sns_path = self.db_storage / "sns/sns.db"
         con = self._open_ro(sns_path)
         if con is None:
@@ -669,6 +679,8 @@ class VaultStore:
         query: str | None = None,
         limit: int = 30,
     ) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
         con = self._open_ro(self.db_storage / "favorite/favorite.db")
         if con is None:
             return []
@@ -731,6 +743,8 @@ class VaultStore:
         chat_type: str = "all",
         exclude_muted: bool = False,
     ) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
         out: list[dict[str, Any]] = []
         for s in self.sessions(since_ts=0):
             if s["unread"] <= 0 or is_system_account(s["username"]):

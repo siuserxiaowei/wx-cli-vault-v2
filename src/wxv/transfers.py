@@ -6,7 +6,7 @@ from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .cache import VaultStore, is_system_account
+from .cache import VaultStore, is_group_chat, is_system_account
 from .timeparse import format_ts
 from .xmlsafe import extract_transfer_info
 
@@ -165,7 +165,7 @@ def scan_transfers(
 
         payer = tf0.get("payer_username") or (init_ev[1]["sender"] if init_ev[2]["paysubtype"] == "1" else "")
         receiver = tf0.get("receiver_username") or ""
-        is_grp = "@chatroom" in chat_u
+        is_grp = is_group_chat(chat_u)
 
         if is_grp:
             # In group chats, strictly ignore third-party transfers between other members!

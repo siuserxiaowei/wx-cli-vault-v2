@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import io
 import re
 import xml.etree.ElementTree as ET
 from typing import Any
@@ -32,43 +33,63 @@ FILE_SUBTYPE = 6
 LINK_SUBTYPES = {5, 33, 36, 51, 53}
 
 
+def _sanitize_utf8(text: str) -> str:
+    """Replace lone UTF-16 surrogates so JSON/file UTF-8 encoding never fails."""
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return text.encode("utf-8", errors="replace").decode("utf-8")
+
+
 def decode_blob(value: Any) -> str:
-    """Safely decode string or bounded zstd-compressed bytes from WeChat SQLite."""
+    """Safely decode string or bounded (single/multi-frame) zstd-compressed bytes from WeChat SQLite."""
     if value is None:
         return ""
     if isinstance(value, str):
-        return value
+        return _sanitize_utf8(value)
     if isinstance(value, (bytes, bytearray, memoryview)):
         raw = bytes(value)
         if raw.startswith(_ZSTD_MAGIC):
             if _stdlib_zstd is not None:
                 try:
-                    # Instantiate fresh decompressor per frame (Python 3.14 ZstdDecompressor is single-frame stateful)
-                    decomp = _stdlib_zstd.ZstdDecompressor()
-                    out = decomp.decompress(raw, max_length=_MAX_DECOMPRESSED_BYTES + 1)
+                    # ZstdFile streams across multi-frame zstd payloads while bounding output size
+                    with _stdlib_zstd.ZstdFile(io.BytesIO(raw)) as zf:
+                        out = zf.read(_MAX_DECOMPRESSED_BYTES + 1)
                     if len(out) > _MAX_DECOMPRESSED_BYTES:
                         return "[压缩消息超过安全上限]"
                     raw = out
                 except Exception:
-                    pass
+                    return "[压缩消息无法解码]"
             elif _zstandard is not None:
                 try:
-                    out = _zstandard.ZstdDecompressor().decompress(raw, max_output_size=_MAX_DECOMPRESSED_BYTES)
+                    with _zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw)) as reader:
+                        out = reader.read(_MAX_DECOMPRESSED_BYTES + 1)
+                    if len(out) > _MAX_DECOMPRESSED_BYTES:
+                        return "[压缩消息超过安全上限]"
                     raw = out
                 except Exception:
-                    pass
-        return raw.decode("utf-8", errors="replace")
-    return str(value)
+                    return "[压缩消息无法解码]"
+            else:
+                return "[压缩消息无法解码]"
+        return _sanitize_utf8(raw.decode("utf-8", errors="replace"))
+    return _sanitize_utf8(str(value))
 
 
 def parse_xml_safe(xml_text: str) -> ET.Element | None:
-    """Parse XML safely while rejecting DTD/ENTITY and oversized payloads."""
-    if not xml_text or "<" not in xml_text or len(xml_text) > _MAX_XML_CHARS:
+    """Parse XML safely while rejecting DTD/ENTITY (including C0-obfuscated) and oversized payloads."""
+    if not xml_text or "<" not in xml_text:
         return None
-    if _UNSAFE_XML.search(xml_text):
+    # Strip illegal XML C0 control bytes BEFORE security & size checks so `\x00` cannot split DOCTYPE/ENTITY
+    cleaned = _ILLEGAL_XML_C0.sub("", xml_text)
+    if len(cleaned) > _MAX_XML_CHARS:
         return None
-    start = xml_text.find("<")
-    candidate = _ILLEGAL_XML_C0.sub("", xml_text[start:]).strip()
+    if _UNSAFE_XML.search(cleaned):
+        return None
+    start = cleaned.find("<")
+    if start < 0:
+        return None
+    candidate = cleaned[start:].strip()
     try:
         return ET.fromstring(candidate)
     except ET.ParseError:
@@ -147,6 +168,32 @@ def extract_quote_info(raw_text: str) -> dict[str, str] | None:
     }
 
 
+def _render_refer_content(raw_ref: str) -> str:
+    """Safely render quoted message content without leaking raw XML or partial aeskey attributes."""
+    if not raw_ref:
+        return ""
+    text = html.unescape(raw_ref).strip()
+    _, text = strip_group_prefix(text, True)
+    text = text.strip()
+    if "<" in text and any(tag in text.lower() for tag in ("<msg", "<?xml", "<img", "<appmsg", "<videomsg", "<voicemsg", "<emoji")):
+        root = parse_xml_safe(text)
+        if root is not None:
+            if root.find(".//img") is not None:
+                return "[图片]"
+            if root.find(".//videomsg") is not None:
+                return "[视频]"
+            if root.find(".//voicemsg") is not None:
+                return "[语音]"
+            if root.find(".//emoji") is not None:
+                return "[表情]"
+            title = xml_text(root, ".//appmsg/title")
+            if title:
+                return str(redact_text(title, identifiers=False))[:60]
+        return "[内嵌媒体/消息]"
+    redacted = str(redact_text(_WS.sub(" ", text), identifiers=False))
+    return redacted[:60]
+
+
 def format_message(local_type: int, raw_text: str) -> str:
     """Format a decoded WeChat message payload into clean, credential-redacted text."""
     base, sub = split_local_type(local_type)
@@ -195,7 +242,7 @@ def format_message(local_type: int, raw_text: str) -> str:
         if sub == QUOTE_SUBTYPE:
             q = extract_quote_info(text)
             if q:
-                ref_short = _WS.sub(" ", q["ref_content"])[:60]
+                ref_short = _render_refer_content(q["ref_content"])
                 who = q["ref_display"] or q["ref_from"]
                 out = f"[引用 @{who}: {ref_short}] {q['reply']}".strip()
                 return str(redact_text(out, identifiers=False))

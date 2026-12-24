@@ -4,6 +4,7 @@ import pathlib
 import sqlite3
 from typing import Any
 
+from .cache import is_group_chat, resolve_account_dir
 from .errors import WxvError
 
 
@@ -19,9 +20,17 @@ def _first(row: sqlite3.Row, names: tuple[str, ...]) -> Any:
     return None
 
 
-def find_group(cache_root: pathlib.Path, query: str) -> dict[str, Any]:
+def _contact_dbs(cache_root: pathlib.Path, account: str | None = None) -> list[pathlib.Path]:
+    if account:
+        acct_dir = resolve_account_dir(cache_root, account)
+        db = acct_dir / "db_storage/contact/contact.db"
+        return [db] if db.exists() else []
+    return sorted(cache_root.glob("*/db_storage/contact/contact.db"))
+
+
+def find_group(cache_root: pathlib.Path, query: str, *, account: str | None = None) -> dict[str, Any]:
     matches: list[dict[str, Any]] = []
-    for db in cache_root.glob("*/db_storage/contact/contact.db"):
+    for db in _contact_dbs(cache_root, account=account):
         try:
             con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
             con.row_factory = sqlite3.Row
@@ -34,7 +43,7 @@ def find_group(cache_root: pathlib.Path, query: str) -> dict[str, Any]:
             params = [f"%{query}%"] * len(wanted)
             for row in con.execute(f'SELECT * FROM contact WHERE {where} LIMIT 20', params):
                 username = row["username"]
-                if isinstance(username, str) and "@chatroom" in username:
+                if isinstance(username, str) and is_group_chat(username):
                     matches.append(
                         {
                             "username": username,
@@ -48,10 +57,10 @@ def find_group(cache_root: pathlib.Path, query: str) -> dict[str, Any]:
     return {"matches": matches}
 
 
-def members(cache_root: pathlib.Path, group: str) -> dict[str, Any]:
-    found = find_group(cache_root, group)
-    if not found["matches"] and "@chatroom" in group:
-        for db in cache_root.glob("*/db_storage/contact/contact.db"):
+def members(cache_root: pathlib.Path, group: str, *, account: str | None = None) -> dict[str, Any]:
+    found = find_group(cache_root, group, account=account)
+    if not found["matches"] and is_group_chat(group):
+        for db in _contact_dbs(cache_root, account=account):
             found["matches"].append({"username": group, "display_name": group, "db": str(db)})
     output: list[dict[str, Any]] = []
     for item in found["matches"]:
@@ -66,10 +75,13 @@ def members(cache_root: pathlib.Path, group: str) -> dict[str, Any]:
                 ).fetchone()
                 if room is None:
                     continue
-                announcement = con.execute(
-                    "SELECT announcement_ FROM chat_room_info_detail WHERE username_ = ? LIMIT 1",
-                    (item["username"],),
-                ).fetchone()
+                try:
+                    announcement = con.execute(
+                        "SELECT announcement_ FROM chat_room_info_detail WHERE username_ = ? LIMIT 1",
+                        (item["username"],),
+                    ).fetchone()
+                except sqlite3.OperationalError:
+                    announcement = None
                 member_rows = con.execute(
                     """
                     SELECT c.username, c.nick_name, c.remark, c.alias

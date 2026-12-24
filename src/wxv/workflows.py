@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-import json
 import hashlib
-import os
+import json
 import pathlib
-import stat
 from collections import Counter
 from typing import Any
 
@@ -13,25 +11,14 @@ from .config import Settings
 from .errors import WxvError
 from .messages import rows, speaker_counts, truncated
 from .redact import clean
+from .report import write_private_file
 from .rooms import members as read_members
 from .tags import suggest
 
 
 def _write_private(path: pathlib.Path, payload: Any) -> pathlib.Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    content = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
-    fd = os.open(path, flags, stat.S_IRUSR | stat.S_IWUSR)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(content)
-    except Exception:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        raise
-    return path
+    text = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    return write_private_file(path, text)
 
 
 def digest(
@@ -89,4 +76,4 @@ def group_members(wx: WxCli, settings: Settings, group: str, *, identifiers: boo
     if not root_value:
         raise WxvError("wx-cli 没有提供 cache_root")
     root = pathlib.Path(str(root_value)).expanduser()
-    return clean(read_members(root, group), identifiers=identifiers)
+    return clean(read_members(root, group, account=settings.account), identifiers=identifiers)

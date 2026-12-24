@@ -14,13 +14,13 @@
 - **`wxv transfers`（多币种转账台账 + 24h 告警）**：按 `transferid` 去重，`Decimal` 分币种合计，自动忽略群内第三方互转、自动降级已被后续收款覆盖的旧过期转账，精准捕捉真实漏收款。
 - **`wxv moments` / `unread` / `favorites` / `images`**：朋友圈（支持 `--risk-scan`）、未读汇总、收藏检索、基于 `packed_info_data` MD5 的聊天图片定位解码与免依赖 macOS Vision / Tesseract OCR。
 - **`wxv freshness` / `members` / `stats` / `digest`**：精确比对 `.mtime` / `.wal_mtime` 标记自动增量刷新，支持 `--feishu` 一键生成飞书云文档、`-o/--output` 落盘 `0600` 私密文件、`--redact-identifiers` 脱敏。
-- **底层直通兼容**：`wxv status` / `wxv key` / `wxv decode-image` / `wxv server` 透明透传至 `wx-cli`。
+- **底层兼容**：`wxv status`（支持 `--json` 与 `--redact-identifiers`）/ `wxv decode-image` / `wxv server` 封装或透传至 `wx-cli`；为严守只读与零密钥暴露原则，`wxv` 刻意不包含 `key` 子命令（密钥提取/写入请直接使用底层 `wx-cli key`）。
 
 ## 安全与隐私边界
 
 - **只读原则**：不发送消息，不操作微信 UI，不修改源数据库（SQLite 强制 `?mode=ro` + `PRAGMA query_only=ON`）。
 - **防 XXE / Zstd 炸弹**：XML 解析拒绝 `<!DOCTYPE`/`<!ENTITY` 与超限载荷；每条 zstd 帧独立实例化解压并限制 1MB 上限。
-- **凭据脱敏**：始终隐藏 `aeskey`、`cdnurl`、`token`、`password`、`data_key` 等字段并清洗 `wx-cli` stderr；`--redact-identifiers` 额外脱敏 `wxid_*`、`*@chatroom`、`*@openim`、`gh_*`、手机号与 `transfer_id`。
+- **凭据脱敏**：始终隐藏 `aeskey`、`cdnurl`、`token`、`password`、`data_key`、64 位十六进制密钥等字段（含截断/转义引号形式）并清洗 `wx-cli` stderr；`--redact-identifiers` 额外脱敏 `wxid_*`、`*@chatroom`、`*@im.chatroom`、`*@openim`、`*@kefu.openim`、`gh_*`、`/msg/attach/<hash>`、手机号（含 `+86`/分隔符）与 `transfer_id`。
 - **零真实数据入库**：所有测试均基于合成 JSON 与临时 SQLite，不接触真实微信数据。
 
 ## 安装与全局暴露（macOS）

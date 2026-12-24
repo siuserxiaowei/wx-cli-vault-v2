@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 from datetime import datetime
 from typing import Any
@@ -104,8 +106,8 @@ def scan_images(
     if not target_u:
         raise WxvError(f"找不到会话：{chat_query}")
 
-    msgs = store.read_messages(target_u, since_ts=since_ts, until_ts=until_ts, limit=500)
-    img_msgs = [m for m in msgs if m["base_type"] == 3][-limit:]
+    msgs = store.read_messages(target_u, since_ts=since_ts, until_ts=until_ts, limit=500) if limit > 0 else []
+    img_msgs = [m for m in msgs if m["base_type"] == 3][-limit:] if limit > 0 else []
 
     account_dir = store.db_storage.parent.name
     account_data_dir = source_root / account_dir
@@ -115,7 +117,11 @@ def scan_images(
     if decode and out_dir is None:
         out_dir = pathlib.Path.home() / "Library/Caches/wx-cli-vault-v2/decoded-images"
     if decode and out_dir is not None:
-        out_dir.mkdir(parents=True, exist_ok=True)
+        out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(out_dir, stat.S_IRWXU)
+        except OSError:
+            pass
 
     items: list[dict[str, Any]] = []
     matched = 0
@@ -124,7 +130,10 @@ def scan_images(
 
     for m in img_msgs:
         md5s = _extract_md5_candidates(m.get("packed_info_data"))
-        ym = datetime.fromtimestamp(m["create_time"]).strftime("%Y-%m") if m["create_time"] else ""
+        try:
+            ym = datetime.fromtimestamp(int(m["create_time"])).strftime("%Y-%m") if m["create_time"] else ""
+        except (TypeError, ValueError, OSError, OverflowError):
+            ym = ""
         dat_path: pathlib.Path | None = None
         hit_md5 = md5s[0] if md5s else ""
 
@@ -154,6 +163,11 @@ def scan_images(
                 out_file = out_dir / f"{hit_md5}_{m['local_id']}.jpg"
                 wx.decode_image(str(dat_path), data_dir=str(account_data_dir), output=str(out_file))
                 if out_file.exists():
+                    if not out_file.is_symlink():
+                        try:
+                            os.chmod(out_file, stat.S_IRUSR | stat.S_IWUSR)
+                        except OSError:
+                            pass
                     decoded_path = str(out_file)
                     decoded_cnt += 1
                     status = "decoded"

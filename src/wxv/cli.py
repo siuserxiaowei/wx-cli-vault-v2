@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import pathlib
 import sys
 import time
 from typing import Any
 
+from . import __version__
 from .adapter import WxCli
 from .cache import VaultStore, check_freshness, ensure_fresh, resolve_account_dir
 from .config import Settings
@@ -46,6 +48,7 @@ def _parser() -> argparse.ArgumentParser:
         description="Unified read-only macOS WeChat workflow CLI over wx-cli (V1 + V2 fusion)",
         parents=[common],
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
     # Core sales & inbox workflows
@@ -59,7 +62,7 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--moments-days", type=int, default=30)
     p.add_argument("--no-moments", action="store_true")
     p.add_argument("--include-openim", action="store_true")
-    p.add_argument("--stage", action="append", choices=("payment_risk", "awaiting_reply", "proposal_sent_silent", "warm_silent", "cold_silent", "disqualified"))
+    p.add_argument("--stage", action="append", choices=("payment_risk", "awaiting_reply", "proposal_sent_silent", "warm_silent", "delivered_silent", "cold_silent", "disqualified"))
     p.add_argument("--chat", help="inspect leads matching a chat name/wxid substring")
     p.add_argument("--limit", type=int, default=50)
 
@@ -162,9 +165,10 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("refresh", parents=[common], help="run `wx-cli decrypt --incremental`")
     sub.add_parser("doctor", parents=[common], help="show external wx-cli status and cache freshness")
+    sub.add_parser("status", parents=[common], help="show external wx-cli status (supports --redact-identifiers and --json)")
 
-    # Transparent passthroughs for low-level wx-cli primitives
-    for cmd in ("status", "key", "decode-image", "server"):
+    # Safe non-key passthroughs for low-level wx-cli primitives (key commands intentionally excluded to keep wxv read-only & zero-secret)
+    for cmd in ("decode-image", "server"):
         pp = sub.add_parser(cmd, help=f"passthrough directly to `wx-cli {cmd}`")
         pp.add_argument("extra", nargs=argparse.REMAINDER)
 
@@ -220,7 +224,7 @@ def _emit_result(
     if output_path:
         target = pathlib.Path(output_path).expanduser()
         if as_json or target.suffix.lower() == ".json":
-            text_out = json.dumps(cleaned, ensure_ascii=False, indent=2) + "\n"
+            text_out = json.dumps(cleaned, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
         elif isinstance(cleaned, dict):
             text_out = render_markdown(command, cleaned, title=title) + "\n"
         else:
@@ -243,12 +247,12 @@ def _emit_result(
             exit_code = 3
 
     if as_json:
-        print(json.dumps(cleaned, ensure_ascii=False, indent=2))
+        print(json.dumps(cleaned, ensure_ascii=False, indent=2, allow_nan=False))
     elif isinstance(cleaned, dict) and command in {"followup", "pending", "todo", "transfers"}:
         if saved_to and not feishu:
             print(f"已保存至 {saved_to}（权限 0600）")
             if cleaned.get("summary"):
-                print(json.dumps(cleaned["summary"], ensure_ascii=False, indent=2))
+                print(json.dumps(cleaned["summary"], ensure_ascii=False, indent=2, allow_nan=False))
         else:
             print(render_markdown(command, cleaned, title=title))
             if cleaned.get("feishu_url"):
@@ -256,7 +260,7 @@ def _emit_result(
     elif isinstance(cleaned, str):
         print(cleaned)
     else:
-        print(json.dumps(cleaned, ensure_ascii=False, indent=2))
+        print(json.dumps(cleaned, ensure_ascii=False, indent=2, allow_nan=False))
 
     return exit_code
 
@@ -272,18 +276,14 @@ def main(argv: list[str] | None = None) -> int:
     no_refresh = bool(getattr(args, "no_refresh", False))
     account = getattr(args, "account", None)
 
-    settings = Settings.load(account=account)
-    wx = WxCli(settings)
-
-    # Low-level passthrough commands
-    if args.command in {"status", "key", "decode-image", "server"}:
-        try:
-            return wx.passthrough([args.command, *getattr(args, "extra", [])])
-        except WxvError as exc:
-            print(f"wxv: {exc}", file=sys.stderr)
-            return 2
-
     try:
+        settings = Settings.load(account=account)
+        wx = WxCli(settings)
+
+        # Low-level non-key passthrough commands
+        if args.command in {"decode-image", "server"}:
+            return wx.passthrough([args.command, *getattr(args, "extra", [])])
+
         now_ts = int(time.time())
         default_titles = {
             "followup": "微信客户跟进雷达",
@@ -297,6 +297,11 @@ def main(argv: list[str] | None = None) -> int:
             "digest": "微信群聊摘要",
         }
         title = getattr(args, "title", None) or default_titles.get(args.command, f"wxv {args.command}")
+
+        if args.command == "status":
+            status_txt = wx.status().strip()
+            value = _wrap_envelope("status", {"status_text": status_txt}, redacted=redact) if as_json else status_txt
+            return _emit_result("status", value, as_json=as_json, redact=redact, output_path=output_path, feishu=feishu, parent_token=parent_token, title=title)
 
         if args.command == "freshness":
             root = _cache_root(wx)
@@ -351,6 +356,12 @@ def main(argv: list[str] | None = None) -> int:
 
             with VaultStore(db_storage, fresh["me_wxid"]) as store:
                 if cmd == "followup":
+                    if not math.isfinite(args.silent_min_days) or not math.isfinite(args.silent_max_days):
+                        raise WxvError("silent-min-days / silent-max-days 必须是有限数字")
+                    if args.silent_min_days < 0 or args.silent_max_days < 0:
+                        raise WxvError("silent-min-days / silent-max-days 不能为负数")
+                    if args.silent_min_days > args.silent_max_days:
+                        raise WxvError("silent-min-days 不能大于 silent-max-days")
                     until_ts = parse_timestamp(args.until, now=now_ts) if args.until else now_ts
                     since_ts = parse_timestamp(args.since, now=until_ts)
                     res = scan_followup(
@@ -495,7 +506,7 @@ def main(argv: list[str] | None = None) -> int:
             parent_token=parent_token,
             title=title,
         )
-    except WxvError as exc:
+    except (WxvError, ValueError, OSError) as exc:
         print(f"wxv: {exc}", file=sys.stderr)
         return 2
 

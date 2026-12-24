@@ -47,10 +47,13 @@ def format_ts(ts: int | float | None, *, with_year: bool = True) -> str:
     try:
         dt = datetime.datetime.fromtimestamp(int(ts))
         return dt.strftime("%Y-%m-%d %H:%M" if with_year else "%m-%d %H:%M")
-    except (TypeError, ValueError, OSError):
+    except (TypeError, ValueError, OSError, OverflowError):
         return ""
 
 
 def iso_now(now: int | None = None) -> str:
     ts = time.time() if now is None else float(now)
-    return datetime.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+    try:
+        return datetime.datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return datetime.datetime.now().astimezone().isoformat(timespec="seconds")

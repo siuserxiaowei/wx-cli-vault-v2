@@ -6,6 +6,7 @@ import os
 import pathlib
 import stat
 import subprocess
+import tempfile
 from typing import Any
 
 from .errors import ExternalCommandError
@@ -32,26 +33,35 @@ def _escape(value: Any) -> str:
 def _time(value: Any) -> str:
     try:
         return datetime.datetime.fromtimestamp(int(value)).strftime("%Y-%m-%d %H:%M")
-    except (TypeError, ValueError, OSError):
+    except (TypeError, ValueError, OSError, OverflowError):
         return ""
 
 
 def write_private_file(path: pathlib.Path, content: str) -> pathlib.Path:
-    """Write sensitive report/JSON atomically with strict 0600 permissions."""
+    """Write sensitive report/JSON atomically with strict 0600 permissions using an unpredictable temp file."""
+    if path.exists() and path.is_dir():
+        raise IsADirectoryError(f"输出路径是目录而非文件：{path}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    data = content.encode("utf-8")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, stat.S_IRUSR | stat.S_IWUSR)
+    data = content.encode("utf-8", errors="replace")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = pathlib.Path(tmp_name)
     try:
+        os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
         with os.fdopen(fd, "wb") as handle:
+            fd = -1
             handle.write(data)
+        os.replace(tmp_path, path)
     except Exception:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         try:
-            os.close(fd)
+            tmp_path.unlink(missing_ok=True)
         except OSError:
             pass
         raise
-    os.replace(tmp, path)
     return path
 
 
@@ -152,9 +162,8 @@ def followup_markdown(result: dict[str, Any], *, title: str) -> str:
         "",
         f"> 口径：静默 {cfg.get('silent_min_days')}–{cfg.get('silent_max_days')} 天 ｜ "
         f"上下文 ≥{cfg.get('context_msgs')} 条/会话 ｜ 朋友圈背调：近 {cfg.get('moments_days')} 天",
-        f"> 漏斗：扫描 {s.get('scanned_chats', 0)} → 过滤企微机器人 {s.get('filtered_openim_bots', 0)} → "
-        f"过滤>{cfg.get('max_group_members', 20)}人大群 {s.get('filtered_large_groups', 0)} → "
-        f"低信号跳过 {s.get('skipped_low_signal', 0)} → **有效跟进 {s.get('leads_total', 0)}**（风控排除 {s.get('disqualified_total', 0)}）",
+        f"> 预过滤：企微机器人 {s.get('filtered_openim_bots', 0)} ｜ >{cfg.get('max_group_members', 20)}人大群 {s.get('filtered_large_groups', 0)} ｜ "
+        f"深度扫描：{s.get('scanned_chats', 0)} → 低信号/非商机跳过 {s.get('skipped_low_signal', 0)} → **有效跟进 {s.get('leads_total', 0)}**（风控排除 {s.get('disqualified_total', 0)}）",
         "",
         "| 阶段 | 数量 |",
         "| --- | ---: |",
@@ -162,6 +171,7 @@ def followup_markdown(result: dict[str, Any], *, title: str) -> str:
         f"| awaiting_reply（对方等待回复） | {by.get('awaiting_reply', 0)} |",
         f"| proposal_sent_silent（发报价/确认单后静默） | {by.get('proposal_sent_silent', 0)} |",
         f"| warm_silent（商机沟通后静默 1–7 天） | {by.get('warm_silent', 0)} |",
+        f"| delivered_silent（已交付待续费/回访） | {by.get('delivered_silent', 0)} |",
         f"| cold_silent（商机沟通后静默 8–14 天） | {by.get('cold_silent', 0)} |",
         f"| disqualified（风控拦截/虚开/同行/拒绝） | {by.get('disqualified', 0)} |",
         "",
@@ -170,9 +180,10 @@ def followup_markdown(result: dict[str, Any], *, title: str) -> str:
     stage_titles = [
         ("payment_risk", "1. 支付与漏收风险（payment_risk）"),
         ("awaiting_reply", "2. 对方最后发言待回（awaiting_reply）"),
-        ("proposal_sent_silent", "3. 已发报价/确认单/交付后静默（proposal_sent_silent）"),
+        ("proposal_sent_silent", "3. 已发报价/确认单后静默（proposal_sent_silent）"),
         ("warm_silent", "4. 温和静默商机（warm_silent）"),
-        ("cold_silent", "5. 较久静默商机（cold_silent）"),
+        ("delivered_silent", "5. 已交付回访/续费池（delivered_silent）"),
+        ("cold_silent", "6. 较久静默商机（cold_silent）"),
     ]
     leads = result.get("leads") or []
     for st, heading in stage_titles:
@@ -247,7 +258,7 @@ def render_markdown(command: str, result: dict[str, Any], *, title: str) -> str:
         return transfers_markdown(result, title=title)
     if command == "todo":
         return todo_markdown(result, title=title)
-    return f"# {_escape(title)}\n\n```json\n{json.dumps(result, ensure_ascii=False, indent=2)}\n```\n"
+    return f"# {_escape(title)}\n\n```json\n{json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False)}\n```\n"
 
 
 def create_feishu_doc(markdown: str, *, title: str, parent_token: str | None = None) -> dict[str, Any]:

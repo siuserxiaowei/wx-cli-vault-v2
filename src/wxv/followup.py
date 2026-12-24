@@ -12,10 +12,10 @@ from .transfers import scan_transfers
 
 MIN_CONTEXT_MSGS = 25
 
-# Commercial intent signals
+# Generic commercial intent signals (brand-agnostic)
 _PRICING_RE = re.compile(
-    r"(报价|多少钱|什么价|怎么收费|费用|预算|套餐|单价|税点|￥\s*\d+|¥\s*\d+|\$\s*\d+|"
-    r"\b(?:160|849|1499|1599|2799|2900)\b|pro\s*(?:5x|20x|100|200)|plus\s*月卡)",
+    r"(报价|多少钱|什么价|怎么收费|费用|预算|套餐|单价|税点|"
+    r"(?:￥|¥|\$)\s*\d+|\d+\s*(?:元|块|美金|美元)|月卡|年卡|季付|年付)",
     re.IGNORECASE,
 )
 _PROPOSAL_DOC_RE = re.compile(
@@ -24,7 +24,7 @@ _PROPOSAL_DOC_RE = re.compile(
     re.IGNORECASE,
 )
 _DELIVERY_RE = re.compile(
-    r"(可以了哈|充好了|已开通|刷新看看|已交付|已经充好|发您了|已开票|成品号.*发)",
+    r"(可以了哈|充好了|已开通|刷新看看|已交付|已经充好|已开票|成品号.*发)",
     re.IGNORECASE,
 )
 _SCHEDULING_RE = re.compile(
@@ -32,7 +32,14 @@ _SCHEDULING_RE = re.compile(
     re.IGNORECASE,
 )
 _PAYMENT_RE = re.compile(
-    r"(打款|对公|转账|收款|尾款|定金|预存|开票|普票|专票|税号|抬头|发票|公务卡|payforgpt|session)",
+    r"(打款|对公|转账|收款|尾款|定金|预存|开票|普票|专票|税号|抬头|发票|公务卡|session)",
+    re.IGNORECASE,
+)
+
+# Cold outreach / broadcast spam (only filtered when ME has never replied in the thread)
+_COLD_SPAM_RE = re.compile(
+    r"(优质刊物|期刊推荐|发表论文|学术专著|核心期刊|学历提升|成人本科|专升本|"
+    r"猎头|免费直播|公开课|城市年会|报名截止|领资料|免费领|开户\d+|百度搜索.*广告)",
     re.IGNORECASE,
 )
 
@@ -49,10 +56,11 @@ _DECLINE_RE = re.compile(
 )
 
 _STAGE_RANK = {
-    "payment_risk": 6,
-    "awaiting_reply": 5,
-    "proposal_sent_silent": 4,
-    "warm_silent": 3,
+    "payment_risk": 7,
+    "awaiting_reply": 6,
+    "proposal_sent_silent": 5,
+    "warm_silent": 4,
+    "delivered_silent": 3,
     "cold_silent": 2,
     "disqualified": 1,
 }
@@ -62,6 +70,7 @@ _STAGE_BASE = {
     "awaiting_reply": 55,
     "proposal_sent_silent": 50,
     "warm_silent": 35,
+    "delivered_silent": 28,
     "cold_silent": 20,
     "disqualified": 0,
 }
@@ -156,6 +165,14 @@ def scan_followup(
             skipped_low_signal += 1
             continue
 
+        # Filter cold one-way marketing/spam outreach where ME has never replied
+        me_ever_in_window = any(m["is_me"] for m in substantive)
+        if not me_ever_in_window and not chat_alarms and not chat_filter:
+            all_txt = " ".join(m["text"] for m in substantive)
+            if _COLD_SPAM_RE.search(all_txt):
+                skipped_low_signal += 1
+                continue
+
         last_msg = substantive[-1] if substantive else msgs[-1]
         silent_days = round(max(0.0, (current - last_msg["create_time"]) / 86400.0), 1)
         direction = "outgoing_silent" if last_msg["is_me"] else "awaiting_reply"
@@ -166,11 +183,13 @@ def scan_followup(
         risk_flags: list[dict[str, Any]] = []
         last_decline_ts = 0
         last_intent_ts = 0
+        last_delivery_ts = 0
+        last_proposal_ts = 0
 
         for m in substantive:
             txt = m["text"]
             cts = m["create_time"]
-            if _FAKE_INVOICE_RE.search(txt):
+            if not m["is_me"] and _FAKE_INVOICE_RE.search(txt):
                 risk_flags.append(
                     {
                         "code": "fake_invoice_request",
@@ -193,15 +212,21 @@ def scan_followup(
                 )
             for code, pattern, outgoing_only in (
                 ("pricing_quote", _PRICING_RE, False),
-                ("proposal_or_doc_sent", _PROPOSAL_DOC_RE, False),
+                ("proposal_or_doc_sent", _PROPOSAL_DOC_RE, True),
                 ("delivery_made", _DELIVERY_RE, True),
                 ("scheduling", _SCHEDULING_RE, False),
                 ("payment_signal", _PAYMENT_RE, False),
             ):
                 if outgoing_only and not m["is_me"]:
                     continue
+                if code == "pricing_quote" and txt.startswith("[转账]"):
+                    continue
                 if pattern.search(txt):
                     last_intent_ts = max(last_intent_ts, cts)
+                    if code == "delivery_made":
+                        last_delivery_ts = max(last_delivery_ts, cts)
+                    if code == "proposal_or_doc_sent":
+                        last_proposal_ts = max(last_proposal_ts, cts)
                     if code not in sig_seen:
                         sig_seen.add(code)
                         commercial_signals.append(
@@ -280,13 +305,16 @@ def scan_followup(
         has_delivery = "delivery_made" in sig_seen
 
         # Stage assignment (strict priority order)
+        delivered_latest = has_delivery and last_delivery_ts >= last_proposal_ts
         if chat_alarms:
             stage = "payment_risk"
         elif has_fake_invoice or has_active_decline or (has_peer_moments and not has_delivery):
             stage = "disqualified"
         elif direction == "awaiting_reply":
             stage = "awaiting_reply"
-        elif {"proposal_or_doc_sent", "pricing_quote", "delivery_made"} & sig_seen:
+        elif delivered_latest:
+            stage = "delivered_silent"
+        elif {"proposal_or_doc_sent", "pricing_quote"} & sig_seen:
             stage = "proposal_sent_silent"
         elif silent_days <= 7.0:
             stage = "warm_silent"
@@ -297,13 +325,10 @@ def scan_followup(
         score = _STAGE_BASE[stage]
         reasons = [f"base:{stage}(+{score})"]
         if stage != "disqualified":
-            if has_delivery and not chat_alarms:
-                score += 15
-                reasons.append("delivery_made(+15)")
-            if {"pricing_quote", "proposal_or_doc_sent"} & sig_seen:
+            if {"pricing_quote", "proposal_or_doc_sent"} & sig_seen and stage != "delivered_silent":
                 score += 12
                 reasons.append("quote_or_doc(+12)")
-            if "payment_signal" in sig_seen:
+            if "payment_signal" in sig_seen and stage != "delivered_silent":
                 score += 10
                 reasons.append("payment_signal(+10)")
             if direction == "awaiting_reply" and silent_days >= 1.0:
@@ -326,8 +351,9 @@ def scan_followup(
         action_map = {
             "payment_risk": "紧急核账：存在未收/即将过期/已退回转账，立刻核实交付并联系处理",
             "awaiting_reply": "立即回复：对方最后发言且含商业意向",
-            "proposal_sent_silent": "高优追问：已发报价/确认单/交付后静默，引用前文材料给一个低门槛下一步",
+            "proposal_sent_silent": "高优追问：已发报价/确认单后静默，引用前文材料给一个低门槛下一步",
             "warm_silent": "温和跟进：顺着上次沟通节点确认进度",
+            "delivered_silent": "已交付回访：首单已完成，留待到期续费或二次增购触达",
             "cold_silent": "收口回温：给一个新价值点或确认是否延后到下周期",
             "disqualified": "风控拦截：命中虚开发票/同行广告/明确拒绝，不主动跟进",
         }
@@ -373,10 +399,12 @@ def scan_followup(
 
     leads.sort(key=lambda x: (_STAGE_RANK.get(x["stage"], 0), x["score"], x["last_message_ts"]), reverse=True)
     disqualified.sort(key=lambda x: x["last_message_ts"], reverse=True)
-    if limit:
-        leads = leads[:limit]
+    if limit is not None:
+        leads = leads[: max(0, limit)]
 
-    by_stage: dict[str, int] = {k: 0 for k in ("payment_risk", "awaiting_reply", "proposal_sent_silent", "warm_silent", "cold_silent", "disqualified")}
+    by_stage: dict[str, int] = {
+        k: 0 for k in ("payment_risk", "awaiting_reply", "proposal_sent_silent", "warm_silent", "delivered_silent", "cold_silent", "disqualified")
+    }
     for item in leads:
         by_stage[item["stage"]] = by_stage.get(item["stage"], 0) + 1
     by_stage["disqualified"] = len(disqualified)

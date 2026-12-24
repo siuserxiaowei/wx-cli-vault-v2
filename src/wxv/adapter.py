@@ -56,8 +56,11 @@ class WxCli:
         except json.JSONDecodeError as exc:
             raise ExternalCommandError("wx-cli 没有返回合法 JSON") from exc
 
+    def _account_args(self) -> list[str]:
+        return ["--account", self.settings.account] if self.settings.account else []
+
     def contacts(self, search: str | None = None, limit: int = 50) -> Any:
-        args = ["contacts", "--format", "json", "--limit", str(limit), "--no-server"]
+        args = ["contacts", "--format", "json", "--limit", str(max(0, limit)), "--no-server", *self._account_args()]
         if search:
             args += ["--search", search]
         return self.json(args)
@@ -71,7 +74,7 @@ class WxCli:
         limit: int = 50,
         all_messages: bool = False,
     ) -> Any:
-        args = ["query", contact, "--format", "json", "--no-server"]
+        args = ["query", "--format", "json", "--no-server", *self._account_args()]
         if since:
             args += ["--since", since]
         if until:
@@ -79,13 +82,15 @@ class WxCli:
         if all_messages:
             args.append("--all")
         else:
-            args += ["--limit", str(limit)]
+            args += ["--limit", str(max(0, limit))]
+        args += ["--", contact]
         return self.json(args)
 
     def search(self, keyword: str, *, since: str | None = None) -> Any:
-        args = ["search", keyword, "--format", "json", "--no-server"]
+        args = ["search", "--format", "json", "--no-server", *self._account_args()]
         if since:
             args += ["--since", since]
+        args += ["--", keyword]
         return self.json(args)
 
     def timeline(self, *, since: str = "24h", limit: int = 50, offset: int = 0) -> Any:
@@ -95,28 +100,29 @@ class WxCli:
                 "--since",
                 since,
                 "--limit",
-                str(limit),
+                str(max(0, limit)),
                 "--offset",
-                str(offset),
+                str(max(0, offset)),
                 "--format",
                 "json",
                 "--no-server",
+                *self._account_args(),
             ]
         )
 
     def sessions(self, limit: int = 20, all_sessions: bool = False) -> Any:
-        args = ["sessions", "--format", "json", "--no-server"]
+        args = ["sessions", "--format", "json", "--no-server", *self._account_args()]
         if all_sessions:
             args.append("--all")
         else:
-            args += ["--limit", str(limit)]
+            args += ["--limit", str(max(0, limit))]
         return self.json(args)
 
     def paths(self) -> dict[str, Any]:
         return self.json(["paths", "--json"])
 
     def refresh(self) -> str:
-        return self._run(["decrypt", "--incremental"], timeout=max(180, self.settings.timeout_seconds))
+        return self._run(["decrypt", "--incremental", *self._account_args()], timeout=max(180, self.settings.timeout_seconds))
 
     def status(self) -> str:
         return self._run(["status"])
@@ -126,4 +132,4 @@ class WxCli:
 
     def export(self, contact: str, output_dir: pathlib.Path) -> str:
         output_dir.mkdir(parents=True, exist_ok=True)
-        return self._run(["export", contact, "-o", str(output_dir), "--all"])
+        return self._run(["export", "-o", str(output_dir), "--all", *self._account_args(), "--", contact])
