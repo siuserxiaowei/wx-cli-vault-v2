@@ -1,68 +1,73 @@
-# wx-cli-vault-v2
+# wx-cli-vault-v2 (`wxv` 0.2.0 — 融合增强版)
 
-一个从零实现的 macOS 微信本地数据只读工作流层。它把 `wx-cli` 当作外部依赖，通过 JSON 子进程接口读取数据，再用本仓库自己的 Python 代码完成群成员整理、统计、摘要和联系人标签建议。
+一个 **100% 从零自研、零强制外部 Python 依赖** 的 macOS 微信本地数据只读工作流 CLI。把 [pandorafuture/wx-cli](https://github.com/pandorafuture/wx-cli) 当作外部底层引擎，复用同一套 `keys.toml` 与解密缓存（`~/Library/Caches/wx-cli/`），将 V1 工作流（新鲜度闸门、朋友圈、转账告警、精准待回复、收藏、图片 OCR）与 V2 架构（模块化、零版权包袱、证据化标签、飞书直出）全面融合，并新增面向销售/B2B 运营的 **`wxv followup`** 客户追问雷达。
 
-## 设计边界
+## 核心能力（V1 + V2 融合）
 
-- 只读取本机微信数据，不发送消息。
-- 不修改微信源数据库，不写回微信联系人标签。
-- 不在仓库中保存密钥、聊天记录或导出文件。
-- 不绕过微信登录，不接收微信账号凭据。
-- 标签命令只生成带证据和置信度的建议，最终由人工确认。
+- **`wxv followup`（客户追问雷达）**：
+  - 双向扫描：**对方最后发言待回** + **我方发完报价/确认单/交付后静默 1–14 天**。
+  - **强制深度上下文（≥25 条，默认 30 条）**：防止截断消息导致误判。
+  - **自动朋友圈背调（`sns.db`）**：自动识别同行代购/开票广告与虚开发票请求，直接归入 `disqualified` 风险拦截池。
+  - **自动转账风险穿透**：未收/24h 内即将过期/已退回未收转账自动置顶 `payment_risk`。
+  - **精准降噪**：自动过滤我从未回复过的 `@openim` 机器人与 >20 人大群广告。
+- **`wxv pending`（精准待办收件箱）**：私聊待回 + 群 `@我`/引用我/提到我/限流 `@所有人` + 转账告警 + 未领红包 + 未接来电；支持 `--since-last` 原子断点接续（取代原高噪音 `todo`）。
+- **`wxv transfers`（多币种转账台账 + 24h 告警）**：按 `transferid` 去重，`Decimal` 分币种合计，自动忽略群内第三方互转、自动降级已被后续收款覆盖的旧过期转账，精准捕捉真实漏收款。
+- **`wxv moments` / `unread` / `favorites` / `images`**：朋友圈（支持 `--risk-scan`）、未读汇总、收藏检索、基于 `packed_info_data` MD5 的聊天图片定位解码与免依赖 macOS Vision / Tesseract OCR。
+- **`wxv freshness` / `members` / `stats` / `digest`**：精确比对 `.mtime` / `.wal_mtime` 标记自动增量刷新，支持 `--feishu` 一键生成飞书云文档、`-o/--output` 落盘 `0600` 私密文件、`--redact-identifiers` 脱敏。
+- **底层直通兼容**：`wxv status` / `wxv key` / `wxv decode-image` / `wxv server` 透明透传至 `wx-cli`。
 
-## 安装
+## 安全与隐私边界
 
-先安装并配置外部依赖 [pandorafuture/wx-cli](https://github.com/pandorafuture/wx-cli)，确保 `wx-cli status` 可用。然后在本仓库目录执行：
+- **只读原则**：不发送消息，不操作微信 UI，不修改源数据库（SQLite 强制 `?mode=ro` + `PRAGMA query_only=ON`）。
+- **防 XXE / Zstd 炸弹**：XML 解析拒绝 `<!DOCTYPE`/`<!ENTITY` 与超限载荷；每条 zstd 帧独立实例化解压并限制 1MB 上限。
+- **凭据脱敏**：始终隐藏 `aeskey`、`cdnurl`、`token`、`password`、`data_key` 等字段并清洗 `wx-cli` stderr；`--redact-identifiers` 额外脱敏 `wxid_*`、`*@chatroom`、`*@openim`、`gh_*`、手机号与 `transfer_id`。
+- **零真实数据入库**：所有测试均基于合成 JSON 与临时 SQLite，不接触真实微信数据。
+
+## 安装与全局暴露（macOS）
+
+1. 先安装并配置外部依赖 `pandorafuture/wx-cli`，确认 `wx-cli status` 可用。
+2. 创建隔离虚拟环境并软链 `wxv` 到 `~/.local/bin/wxv`（无需激活 venv，zsh、子 shell 与各类 AI Agent 可直接调用）：
 
 ```bash
 python3 -m venv .venv
-source .venv/bin/activate
-python3 -m pip install -e .
-wxv doctor
+.venv/bin/python -m pip install -e .
+mkdir -p ~/.local/bin
+ln -sfn "$(pwd)/.venv/bin/wxv" ~/.local/bin/wxv
+wxv doctor --json
 ```
 
-也可以通过 `WX_CLI_BIN=/path/to/wx-cli` 指定二进制路径。
+> Python 3.14+ 原生内置 `compression.zstd`，无需安装任何三方包；Python 3.11–3.13 如需读取压缩消息，可执行 `pip install -e '.[zstd]'`。
 
 ## 常用命令
 
 ```bash
-# 联系人和聊天
-wxv contacts --search "关键词" --json
-wxv query "联系人或群" --since 30d --all --json
-wxv search "关键词" --since 30d --json
-wxv timeline --since 24h --json
+# 客户追问雷达（完整上下文 + 朋友圈背调 + 转账风险）
+wxv followup --since 14d --json
+wxv followup --since 14d --redact-identifiers --feishu --title "客户跟进雷达"
 
-# 群成员、统计和摘要
+# 精准待回复收件箱（支持 --since-last 断点接续）
+wxv pending --since 48h --json
+wxv pending --since-last --json
+
+# 转账多币种台账 & 24h 漏收告警
+wxv transfers --since 30d --alarm-only --json
+wxv transfers --since 2026-01-01 --feishu --title "转账台账"
+
+# 朋友圈背调 / 未读 / 收藏 / 群成员 / 图片 OCR
+wxv moments --name "联系人" --risk-scan --json
+wxv unread --json
+wxv favorites --type article --query "关键词" --json
 wxv members "群名" --json
-wxv members "群名" --no-refresh --json  # 明确使用现有解密缓存
-wxv stats "群名" --since 30d --json
-wxv digest "群名" --since 30d --json
-wxv --redact-identifiers digest "群名" --since 30d --save --json
+wxv images "联系人" --since 7d --decode --ocr --json
 
-# 先刷新外部 CLI 的本地缓存
+# 刷新缓存 & 诊断（支持 --json 与 --redact-identifiers 置于子命令前后）
+wxv freshness --json
 wxv refresh
-
-# 扫描所有会话，并直接写入飞书文档
-wxv --redact-identifiers todo --since 30d --max-messages 500000 \
-  --feishu --title "微信待办扫描｜30天" --json
+wxv doctor --json
 ```
 
-`members` 默认先请求 `wx-cli decrypt --incremental` 更新解密缓存，使用 `--no-refresh` 可以跳过。`--redact-identifiers` 会隐藏 `wxid` 和群 ID。`todo --feishu` 直接把结果写入飞书文档，不在本机保存扫描结果。
-
-## 联系人标签建议
-
-`digest` 会基于消息中的公开讨论内容生成候选标签，例如 `AI工具`、`硬件与穿戴`、`出海与GEO` 和 `To B项目`。输出包含 `evidence`、`confidence` 和 `needs_review` 字段。规则是透明的，标签不能替代人工判断，也不会自动写回微信。
-
-`todo` 会读取会话列表，再分页读取指定时间范围内的时间线。私聊重点识别“对方最后发言后尚未看到你的回复”，群聊重点识别明确的请求、跟进、确认动作和截止时间。它是候选筛选器，输出必须人工复核，不会声称已经完成真正的任务判断。`--max-messages` 可以控制扫描上限。
-
-## 开发与测试
+## 测试
 
 ```bash
-python3 -m unittest discover -s tests -v
+.venv/bin/python -m unittest discover -s tests -v
 ```
-
-测试使用合成 JSON 和临时 SQLite，不读取真实微信数据。
-
-## 版权与来源
-
-本仓库的工作流层、领域逻辑、文档和测试从零实现并由 `siuserxiaowei` 维护。`wx-cli` 是外部运行依赖，按其自身许可证处理。本仓库没有复制外部仓库的源文件。
