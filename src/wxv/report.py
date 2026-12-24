@@ -157,23 +157,25 @@ def followup_markdown(result: dict[str, Any], *, title: str) -> str:
     s = result.get("summary") or {}
     cfg = result.get("config") or {}
     by = s.get("by_stage") or {}
+    mby = s.get("matched_by_stage") or by
+    trunc_note = f"（已按阶段均衡展示 {s.get('leads_total', 0)}/{s.get('leads_matched_total', s.get('leads_total', 0))}，看全量请加大 --limit 或加 --stage）" if s.get("truncated") else ""
     lines = [
         f"# {_escape(title)}",
         "",
         f"> 口径：静默 {cfg.get('silent_min_days')}–{cfg.get('silent_max_days')} 天 ｜ "
         f"上下文 ≥{cfg.get('context_msgs')} 条/会话 ｜ 朋友圈背调：近 {cfg.get('moments_days')} 天",
         f"> 预过滤：企微机器人 {s.get('filtered_openim_bots', 0)} ｜ >{cfg.get('max_group_members', 20)}人大群 {s.get('filtered_large_groups', 0)} ｜ "
-        f"深度扫描：{s.get('scanned_chats', 0)} → 低信号/非商机跳过 {s.get('skipped_low_signal', 0)} → **有效跟进 {s.get('leads_total', 0)}**（风控排除 {s.get('disqualified_total', 0)}）",
+        f"深度扫描：{s.get('scanned_chats', 0)} → 低信号/非商机跳过 {s.get('skipped_low_signal', 0)} → **有效跟进 {s.get('leads_total', 0)}**{trunc_note}（风控排除 {s.get('disqualified_total', 0)}）",
         "",
-        "| 阶段 | 数量 |",
+        "| 阶段 | 展示 / 命中总数 |",
         "| --- | ---: |",
-        f"| payment_risk（支付/漏收风险） | {by.get('payment_risk', 0)} |",
-        f"| awaiting_reply（对方等待回复） | {by.get('awaiting_reply', 0)} |",
-        f"| proposal_sent_silent（发报价/确认单后静默） | {by.get('proposal_sent_silent', 0)} |",
-        f"| warm_silent（商机沟通后静默 1–7 天） | {by.get('warm_silent', 0)} |",
-        f"| delivered_silent（已交付待续费/回访） | {by.get('delivered_silent', 0)} |",
-        f"| cold_silent（商机沟通后静默 8–14 天） | {by.get('cold_silent', 0)} |",
-        f"| disqualified（风控拦截/虚开/同行/拒绝） | {by.get('disqualified', 0)} |",
+        f"| payment_risk（支付/漏收风险） | {by.get('payment_risk', 0)} / {mby.get('payment_risk', 0)} |",
+        f"| awaiting_reply（对方等待回复） | {by.get('awaiting_reply', 0)} / {mby.get('awaiting_reply', 0)} |",
+        f"| proposal_sent_silent（发报价/确认单后静默） | {by.get('proposal_sent_silent', 0)} / {mby.get('proposal_sent_silent', 0)} |",
+        f"| warm_silent（商机沟通后静默 1–7 天） | {by.get('warm_silent', 0)} / {mby.get('warm_silent', 0)} |",
+        f"| delivered_silent（已交付待续费/回访） | {by.get('delivered_silent', 0)} / {mby.get('delivered_silent', 0)} |",
+        f"| cold_silent（商机沟通后静默 8–14 天） | {by.get('cold_silent', 0)} / {mby.get('cold_silent', 0)} |",
+        f"| disqualified（风控拦截/虚开/同行/拒绝） | {by.get('disqualified', 0)} / {mby.get('disqualified', 0)} |",
         "",
     ]
 

@@ -10,7 +10,7 @@ from wxv.adapter import WxCli
 from wxv.cache import VaultStore, is_group_chat, is_openim, is_system_account, message_table_name
 from wxv.cli import _parser, main as cli_main
 from wxv.config import Settings
-from wxv.followup import scan_followup
+from wxv.followup import _select_balanced_leads, scan_followup
 from wxv.images import scan_images
 from wxv.messages import speaker_counts
 from wxv.moments import query_moments
@@ -504,6 +504,69 @@ class FusionTests(unittest.TestCase):
                     os.environ.pop("WX_CLI_BIN", None)
                 else:
                     os.environ["WX_CLI_BIN"] = old_bin
+
+    def test_followup_balanced_quota_and_broadcast_promo_tail_filter(self):
+        # 1. Balanced quota keeps payment_risk + awaiting_reply + proposal_sent_silent visible together
+        synthetic = []
+        for i in range(5):
+            synthetic.append({"stage": "payment_risk", "score": 100, "last_message_ts": 1000 + i})
+        for i in range(45):
+            synthetic.append({"stage": "awaiting_reply", "score": 80, "last_message_ts": 1000 + i})
+        for i in range(30):
+            synthetic.append({"stage": "proposal_sent_silent", "score": 78, "last_message_ts": 1000 + i})
+        for i in range(10):
+            synthetic.append({"stage": "delivered_silent", "score": 40, "last_message_ts": 1000 + i})
+
+        picked = _select_balanced_leads(synthetic, 50)
+        self.assertEqual(len(picked), 50)
+        counts = {}
+        for p in picked:
+            counts[p["stage"]] = counts.get(p["stage"], 0) + 1
+        self.assertEqual(counts["payment_risk"], 5)
+        self.assertGreaterEqual(counts["awaiting_reply"], 15)
+        self.assertGreaterEqual(counts["proposal_sent_silent"], 15)
+        self.assertGreaterEqual(counts["delivered_silent"], 5)
+
+        # 2. Broadcast promo tail filtered even if ME replied earlier in history
+        now = int(time.time())
+        with tempfile.TemporaryDirectory() as tmp:
+            store = _build_synthetic_vault(Path(tmp), now)
+            c_con = sqlite3.connect(store.db_storage / "contact/contact.db")
+            c_con.execute("INSERT INTO contact VALUES (9, 'wxid_promo_helper', '', 'PromoHelper', 'PromoHelper', 1)")
+            c_con.commit()
+            c_con.close()
+
+            s_con = sqlite3.connect(store.db_storage / "session/session.db")
+            s_con.execute(
+                "INSERT INTO SessionTable VALUES (?,?,?,?,?,?,?)",
+                ("wxid_promo_helper", 1, "双十二年终最后返场！少量补录名额", now - 1800, now - 1800, 0, "wxid_promo_helper"),
+            )
+            s_con.commit()
+            s_con.close()
+
+            m_con = sqlite3.connect(store.db_storage / "message/message_0.db")
+            m_con.execute("INSERT INTO Name2Id(rowid, user_name) VALUES (9, 'wxid_promo_helper')")
+            tp = message_table_name("wxid_promo_helper")
+            m_con.execute(
+                f'CREATE TABLE "{tp}" (local_id INTEGER, server_id INTEGER, local_type INTEGER, create_time INTEGER, sort_seq INTEGER, real_sender_id INTEGER, message_content TEXT, packed_info_data BLOB)'
+            )
+            m_con.executemany(
+                f'INSERT INTO "{tp}" VALUES (?,?,?,?,?,?,?,NULL)',
+                [
+                    (1, 901, 1, now - 10 * 86400, 1, 1, "好的谢谢，多少钱"),
+                    (2, 902, 1, now - 3600, 2, 9, "双十二返场补录！签合同+开发票，支持对公/报销"),
+                    (3, 903, 1, now - 1800, 3, 9, "双十二年终最后返场！少量补录名额，报名截止明晚！"),
+                ],
+            )
+            m_con.commit()
+            m_con.close()
+
+            with store:
+                res = scan_followup(store, since_ts=now - 14 * 86400, now=now)
+                lead_ids = {x["chat_id"] for x in res["leads"]}
+                self.assertNotIn("wxid_promo_helper", lead_ids)
+                self.assertIn("matched_by_stage", res["summary"])
+                self.assertIn("leads_matched_total", res["summary"])
 
 
 if __name__ == "__main__":

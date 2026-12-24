@@ -42,6 +42,19 @@ _COLD_SPAM_RE = re.compile(
     r"猎头|免费直播|公开课|城市年会|报名截止|领资料|免费领|开户\d+|百度搜索.*广告)",
     re.IGNORECASE,
 )
+# Broadcast / mass-promo messages that remain non-leads even if ME chatted with the assistant earlier
+_BROADCAST_PROMO_RE = re.compile(
+    r"(双十一|双十二|年底大促|年终.{0,8}返场|最后返场|补录名额|倒计时|恢复原价|立减\d+|7天无理由|"
+    r"名额.{0,8}(?:仅剩|有限)|少量.{0,6}名额|城市年会|陆续截止报名|报名截止|免费直播|公开课|"
+    r"扫码报名|点击预约|限时特惠|早鸟价|领资料|免费领|转发.{0,8}朋友圈|导师放养|"
+    r"保底.{0,6}SCI|论文.{0,6}辅导|期刊推荐|优质刊物|发表论文|学术专著)",
+    re.IGNORECASE,
+)
+_BUYER_ASK_RE = re.compile(
+    r"(想买|买一个|要一个|续费|怎么买|怎么收费|什么价|多少钱|发一下.{0,12}(?:账号|合同|确认单|报价单)|"
+    r"(?:可以|能|支持).{0,6}开.{0,4}票吗|麻烦.{0,8}(?:开票|充|发)|已转|打款了)",
+    re.IGNORECASE,
+)
 
 # Risk / disqualification signals (evaluated across full >=25-msg thread!)
 _FAKE_INVOICE_RE = re.compile(
@@ -176,6 +189,21 @@ def scan_followup(
         last_msg = substantive[-1] if substantive else msgs[-1]
         silent_days = round(max(0.0, (current - last_msg["create_time"]) / 86400.0), 1)
         direction = "outgoing_silent" if last_msg["is_me"] else "awaiting_reply"
+
+        # Filter mass broadcast promos at the incoming tail even if ME replied earlier in history
+        if direction == "awaiting_reply" and not chat_alarms and not chat_filter:
+            last_me_idx = -1
+            for i, m in enumerate(substantive):
+                if m["is_me"]:
+                    last_me_idx = i
+            incoming_tail = substantive[last_me_idx + 1 :]
+            incoming_tail_txt = " ".join(m["text"] for m in incoming_tail)
+            last_txt = last_msg["text"]
+            is_promo_last = bool(_BROADCAST_PROMO_RE.search(last_txt)) and not bool(_BUYER_ASK_RE.search(last_txt))
+            is_promo_blast = len(incoming_tail) >= 3 and bool(_BROADCAST_PROMO_RE.search(incoming_tail_txt)) and not bool(_BUYER_ASK_RE.search(last_txt))
+            if is_promo_last or is_promo_blast:
+                skipped_low_signal += 1
+                continue
 
         # Detect commercial signals & chat risk flags across FULL >=25-msg thread
         commercial_signals: list[dict[str, Any]] = []
@@ -399,12 +427,25 @@ def scan_followup(
 
     leads.sort(key=lambda x: (_STAGE_RANK.get(x["stage"], 0), x["score"], x["last_message_ts"]), reverse=True)
     disqualified.sort(key=lambda x: x["last_message_ts"], reverse=True)
-    if limit is not None:
-        leads = leads[: max(0, limit)]
 
-    by_stage: dict[str, int] = {
-        k: 0 for k in ("payment_risk", "awaiting_reply", "proposal_sent_silent", "warm_silent", "delivered_silent", "cold_silent", "disqualified")
-    }
+    stage_keys = ("payment_risk", "awaiting_reply", "proposal_sent_silent", "warm_silent", "delivered_silent", "cold_silent", "disqualified")
+    matched_by_stage: dict[str, int] = {k: 0 for k in stage_keys}
+    for item in leads:
+        matched_by_stage[item["stage"]] = matched_by_stage.get(item["stage"], 0) + 1
+    matched_by_stage["disqualified"] = len(disqualified)
+    leads_matched_total = len(leads)
+
+    if limit is not None:
+        cap = max(0, limit)
+        if cap == 0:
+            leads = []
+        elif len(leads) > cap:
+            if stage_filters:
+                leads = leads[:cap]
+            else:
+                leads = _select_balanced_leads(leads, cap)
+
+    by_stage: dict[str, int] = {k: 0 for k in stage_keys}
     for item in leads:
         by_stage[item["stage"]] = by_stage.get(item["stage"], 0) + 1
     by_stage["disqualified"] = len(disqualified)
@@ -424,10 +465,75 @@ def scan_followup(
             "filtered_large_groups": filtered_large_groups,
             "skipped_low_signal": skipped_low_signal,
             "leads_total": len(leads),
+            "leads_matched_total": leads_matched_total,
+            "truncated": len(leads) < leads_matched_total,
             "disqualified_total": len(disqualified),
             "by_stage": by_stage,
+            "matched_by_stage": matched_by_stage,
         },
         "leads": leads,
         "disqualified": disqualified,
         "warnings": warnings,
     }
+
+
+def _select_balanced_leads(leads: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
+    """Keep all payment_risk first, then allocate remaining slots across active stages so no single stage starves others."""
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for item in leads:
+        buckets.setdefault(item["stage"], []).append(item)
+
+    selected: list[dict[str, Any]] = []
+    # Always preserve payment_risk first
+    pr = buckets.get("payment_risk", [])
+    selected.extend(pr[:cap])
+    remaining = cap - len(selected)
+    if remaining <= 0:
+        return selected
+
+    stage_weights = (
+        ("awaiting_reply", 3),
+        ("proposal_sent_silent", 3),
+        ("warm_silent", 1),
+        ("delivered_silent", 1),
+        ("cold_silent", 1),
+    )
+    active = [(st, w, buckets[st]) for st, w, in stage_weights if buckets.get(st)]
+    if not active:
+        return selected
+
+    taken: dict[str, int] = {st: 0 for st, _, _ in active}
+    total_weight = sum(w for _, w, _ in active)
+
+    # Initial proportional floor (or 1 each in priority order when remaining < len(active))
+    if remaining < len(active):
+        for st, _, items in active:
+            if remaining <= 0:
+                break
+            taken[st] = 1
+            remaining -= 1
+    else:
+        for st, w, items in active:
+            share = max(1, int(remaining * w / total_weight))
+            take = min(len(items), share)
+            taken[st] = take
+        used = sum(taken.values())
+        leftover = remaining - used
+        # Fill any leftover slots by priority order
+        while leftover > 0:
+            progressed = False
+            for st, _, items in active:
+                if leftover <= 0:
+                    break
+                if taken[st] < len(items):
+                    taken[st] += 1
+                    leftover -= 1
+                    progressed = True
+            if not progressed:
+                break
+
+    for st, _, items in active:
+        selected.extend(items[: taken[st]])
+
+    selected.sort(key=lambda x: (_STAGE_RANK.get(x["stage"], 0), x["score"], x["last_message_ts"]), reverse=True)
+    return selected[:cap]
