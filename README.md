@@ -25,7 +25,20 @@
 
 ## 安装与全局暴露（macOS）
 
-1. 先安装并配置外部依赖 `pandorafuture/wx-cli`，确认 `wx-cli status` 可用。
+### 方式一：一键安装全部（推荐：`wx-cli` + `wxv` 0.2.0 + Agent Skill）
+
+```bash
+mkdir -p ~/.agents/skills
+git clone https://github.com/siuserxiaowei/wx-cli-vault.git ~/.agents/skills/wx-cli
+cd ~/.agents/skills/wx-cli
+bash install.sh
+```
+
+> 自动编译最新 `pandorafuture/wx-cli`、拉取并安装本仓库 `wxv 0.2.0` 到独立 `.venv`、软链 `~/.local/bin/wxv` 与 Agent Skill 目录，并跑通全部单元测试。详细上手指南见 [FRIEND_SETUP.md](https://github.com/siuserxiaowei/wx-cli-vault/blob/main/docs/FRIEND_SETUP.md)。
+
+### 方式二：仅手动安装本仓库（已有 `wx-cli` 时）
+
+1. 先确认外部依赖 `pandorafuture/wx-cli` 已安装且 `wx-cli status` 可用。
 2. 创建隔离虚拟环境并软链 `wxv` 到 `~/.local/bin/wxv`（无需激活 venv，zsh、子 shell 与各类 AI Agent 可直接调用）：
 
 ```bash
